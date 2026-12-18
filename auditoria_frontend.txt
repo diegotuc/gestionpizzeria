@@ -1,0 +1,550 @@
+diff --git a/public_modular/modulos/inventario/render.js b/public_modular/modulos/inventario/render.js
+index d12dd74..13b2f41 100644
+--- a/public_modular/modulos/inventario/render.js
++++ b/public_modular/modulos/inventario/render.js
+@@ -1,324 +1,293 @@
+-// ==============================
+-// HELPERS
+-// ==============================
+-function safe(value) {
++// =====================================
++// HELPERS DOM SEGUROS
++// =====================================
++
++function crearCelda(valor) {
++    const td = document.createElement('td');
++    td.textContent =
++        valor === null || valor === undefined
++            ? ''
++            : String(valor);
++
++    return td;
++}
+
+-    if (value === null || value === undefined) {
+-        return '';
+-    }
++function crearBoton(texto, accion, id, nombre, precio) {
++    const button = document.createElement('button');
++
++    button.type = 'button';
++    button.textContent = texto;
++
++    button.addEventListener('click', () => {
++        const ui = window.inventarioUI;
++
++        if (!ui) return;
++
++        switch (accion) {
++            case 'editar':
++                ui.editar(id, nombre, precio);
++                break;
++
++            case 'desactivar':
++                ui.desactivar(id);
++                break;
++
++            case 'reactivar':
++                ui.reactivar(id);
++                break;
+
+-    return String(value);
++            case 'ingresar':
++                ui.ingresarStock(id, nombre);
++                break;
++        }
++    });
++
++    return button;
+ }
+
+-function escapeQuotes(texto) {
++function crearCeldaAcciones(producto) {
++    const td = document.createElement('td');
++
++    td.appendChild(
++        crearBoton(
++            'Editar',
++            'editar',
++            producto.id,
++            producto.nombre,
++            producto.precio
++        )
++    );
++
++    if (Number(producto.activo) === 1) {
++        td.appendChild(
++            crearBoton(
++                'Desactivar',
++                'desactivar',
++                producto.id
++            )
++        );
++    } else {
++        td.appendChild(
++            crearBoton(
++                'Reactivar',
++                'reactivar',
++                producto.id
++            )
++        );
++    }
+
+-    return safe(texto)
+-        .replace(/'/g, "\\'")
+-        .replace(/"/g, '&quot;');
++    return td;
+ }
+
+-// ==============================
++// =====================================
+ // RENDER PRODUCTOS
+-// ==============================
+-export function renderProductos(productos = []) {
++// =====================================
+
+-    const tbody =
+-        document.getElementById(
+-            'tabla-productos'
+-        );
++export function renderProductos(productos = []) {
++    const tbody = document.getElementById(
++        'tabla-productos'
++    );
+
+-    if (!tbody) {
+-        return;
+-    }
++    if (!tbody) return;
+
+-    tbody.innerHTML = '';
++    tbody.replaceChildren();
+
+     productos.forEach(prod => {
++        const tr = document.createElement('tr');
+
+-        const tr =
+-            document.createElement('tr');
++        const stock = Number(prod.stock);
+
+-        // ==========================
+-        // STOCK VISUAL
+-        // ==========================
+         let estadoStock = '';
+         let claseStock = '';
+
+-        const stock =
+-            Number(prod.stock);
+-
+         if (stock <= 5) {
+-
+-            estadoStock =
+-                '🔴 CRÍTICO';
+-
+-            claseStock =
+-                'stock-critico';
++            estadoStock = '🔴 CRÍTICO';
++            claseStock = 'stock-critico';
+
+         } else if (stock < 10) {
+-
+-            estadoStock =
+-                '🟠 BAJO';
+-
+-            claseStock =
+-                'stock-bajo';
++            estadoStock = '🟠 BAJO';
++            claseStock = 'stock-bajo';
+
+         } else {
+-
+-            estadoStock =
+-                '🟢 ALTO';
+-
+-            claseStock =
+-                'stock-alto';
++            estadoStock = '🟢 ALTO';
++            claseStock = 'stock-alto';
+         }
+
+         tr.classList.add(claseStock);
+
+-        // ==========================
+-        // ESTADO
+-        // ==========================
+         const activoTexto =
+             Number(prod.activo) === 1
+                 ? 'Sí'
+                 : 'No';
+
+-        // ==========================
+-        // NOMBRE SEGURO
+-        // ==========================
+-        const nombreSeguro =
+-            escapeQuotes(prod.nombre);
+-
+-        // ==========================
+-        // HTML
+-        // ==========================
+-        tr.innerHTML = `
+-
+-            <td>
+-                ${safe(prod.id)}
+-            </td>
+-
+-            <td>
+-                ${safe(prod.nombre)}
+-            </td>
+-
+-            <td>
+-                $${safe(prod.precio)}
+-            </td>
+-
+-            <td>
+-
+-                ${stock}
+-
+-                <div class="badge-stock">
+-
+-                    ${estadoStock}
+-
+-                </div>
+-
+-            </td>
+-
+-            <td>
+-                ${activoTexto}
+-            </td>
+-
+-            <td>
+-
+-                <button
+-                    onclick="
+-                        window.inventarioUI.editar(
+-                            ${prod.id},
+-                            '${nombreSeguro}',
+-                            ${prod.precio}
+-                        )
+-                    "
+-                >
+-                    Editar
+-                </button>
+-
+-                ${
+-                    Number(prod.activo) === 1
+-
+-                    ?
+-
+-                    `
+-                        <button
+-                            onclick="
+-                                window.inventarioUI.desactivar(
+-                                    ${prod.id}
+-                                )
+-                            "
+-                        >
+-                            Desactivar
+-                        </button>
+-                    `
+-
+-                    :
+-
+-                    `
+-                        <button
+-                            onclick="
+-                                window.inventarioUI.reactivar(
+-                                    ${prod.id}
+-                                )
+-                            "
+-                        >
+-                            Reactivar
+-                        </button>
+-                    `
+-                }
+-
+-            </td>
+-
+-            <td>
+-
+-                <button
+-                    onclick="
+-                        window.inventarioUI.ingresarStock(
+-                            ${prod.id},
+-                            '${nombreSeguro}'
+-                        )
+-                    "
+-                >
+-                    Ingresar
+-                </button>
+-
+-            </td>
+-        `;
+-
+-        tbody.appendChild(tr);
+-    });
+-}
+-
+-// ==============================
+-// RENDER AUDITORÍA
+-// ==============================
+-export function renderAuditoria(datos = []) {
++        // ID
++        tr.appendChild(
++            crearCelda(prod.id)
++        );
+
+-    const tbody =
+-        document.getElementById(
+-            'tabla-auditoria'
++        // Nombre
++        tr.appendChild(
++            crearCelda(prod.nombre)
+         );
+
+-    if (!tbody) {
+-        return;
+-    }
++        // Precio
++        tr.appendChild(
++            crearCelda(`$${prod.precio}`)
++        );
+
+-    tbody.innerHTML = '';
++        // Stock
++        const tdStock = document.createElement('td');
+
+-    datos.forEach(item => {
++        tdStock.appendChild(
++            document.createTextNode(String(stock))
++        );
+
+-        const tr =
+-            document.createElement('tr');
++        const badge = document.createElement('div');
+
+-        tr.innerHTML = `
++        badge.classList.add('badge-stock');
++        badge.textContent = estadoStock;
+
+-            <td>
+-                ${safe(item.id)}
+-            </td>
++        tdStock.appendChild(badge);
++        tr.appendChild(tdStock);
+
+-            <td>
+-                ${safe(item.producto_nombre || '-')}
+-            </td>
++        // Estado
++        tr.appendChild(
++            crearCelda(activoTexto)
++        );
+
+-            <td>
+-                ${safe(item.accion)}
+-            </td>
++        // Acciones
++        tr.appendChild(
++            crearCeldaAcciones(prod)
++        );
+
+-            <td>
+-                <pre>
+-${safe(item.valor_anterior || '-')}
+-                </pre>
+-            </td>
++        // Ingreso de stock
++        const tdIngreso = document.createElement('td');
+
+-            <td>
+-                <pre>
+-${safe(item.valor_nuevo || '-')}
+-                </pre>
+-            </td>
++        tdIngreso.appendChild(
++            crearBoton(
++                'Ingresar',
++                'ingresar',
++                prod.id,
++                prod.nombre
++            )
++        );
+
+-            <td>
+-                ${safe(item.fecha)}
+-            </td>
+-        `;
++        tr.appendChild(tdIngreso);
+
+         tbody.appendChild(tr);
+     });
+ }
+
+-// ==============================
+-// RENDER MÉTRICAS
+-// ==============================
+-export function renderMetricas(metricas = {}) {
+-
+-    const container =
+-        document.getElementById(
+-            'metricas-inventario'
+-        );
++// =====================================
++// RENDER AUDITORÍA
++// =====================================
+
+-    if (!container) {
+-        return;
+-    }
++export function renderAuditoria(datos = []) {
++    const tbody = document.getElementById(
++        'tabla-auditoria'
++    );
+
+-    container.innerHTML = `
++    if (!tbody) return;
+
+-        <div class="card-metrica">
++    tbody.replaceChildren();
+
+-            <h3>
+-                ✅ Activos
+-            </h3>
++    datos.forEach(item => {
++        const tr = document.createElement('tr');
+
+-            <p>
+-                ${safe(metricas.productosActivos || 0)}
+-            </p>
++        tr.appendChild(
++            crearCelda(item.id)
++        );
+
+-        </div>
++        tr.appendChild(
++            crearCelda(item.producto_nombre || '-')
++        );
+
+-        <div class="card-metrica">
++        tr.appendChild(
++            crearCelda(item.accion)
++        );
+
+-            <h3>
+-                ⛔ Inactivos
+-            </h3>
++        // Valor anterior
++        const tdAnterior = document.createElement('td');
++        const preAnterior = document.createElement('pre');
+
+-            <p>
+-                ${safe(metricas.productosInactivos || 0)}
+-            </p>
++        preAnterior.textContent =
++            item.valor_anterior || '-';
+
+-        </div>
++        tdAnterior.appendChild(preAnterior);
++        tr.appendChild(tdAnterior);
+
+-        <div class="card-metrica alerta">
++        // Valor nuevo
++        const tdNuevo = document.createElement('td');
++        const preNuevo = document.createElement('pre');
+
+-            <h3>
+-                🔴 Críticos
+-            </h3>
++        preNuevo.textContent =
++            item.valor_nuevo || '-';
+
+-            <p>
+-                ${safe(metricas.productosCriticos || 0)}
+-            </p>
++        tdNuevo.appendChild(preNuevo);
++        tr.appendChild(tdNuevo);
+
+-        </div>
++        tr.appendChild(
++            crearCelda(item.fecha)
++        );
+
+-        <div class="card-metrica alerta">
++        tbody.appendChild(tr);
++    });
++}
+
+-            <h3>
+-                📦 Sin Stock
+-            </h3>
++// =====================================
++// RENDER MÉTRICAS
++// =====================================
+
+-            <p>
+-                ${safe(metricas.productosSinStock || 0)}
+-            </p>
++export function renderMetricas(metricas = {}) {
++    const container = document.getElementById(
++        'metricas-inventario'
++    );
++
++    if (!container) return;
++
++    container.replaceChildren();
++
++    const tarjetas = [
++        {
++            titulo: '✅ Activos',
++            valor: metricas.productosActivos || 0,
++            clase: 'card-metrica'
++        },
++        {
++            titulo: '⛔ Inactivos',
++            valor: metricas.productosInactivos || 0,
++            clase: 'card-metrica'
++        },
++        {
++            titulo: '🔴 Críticos',
++            valor: metricas.productosCriticos || 0,
++            clase: 'card-metrica alerta'
++        },
++        {
++            titulo: '📦 Sin Stock',
++            valor: metricas.productosSinStock || 0,
++            clase: 'card-metrica alerta'
++        },
++        {
++            titulo: '💰 Inventario',
++            valor: `$${metricas.valorTotalInventario || 0}`,
++            clase: 'card-metrica total'
++        }
++    ];
+
+-        </div>
++    tarjetas.forEach(item => {
++        const tarjeta = document.createElement('div');
++        tarjeta.className = item.clase;
+
+-        <div class="card-metrica total">
++        const titulo = document.createElement('h3');
++        titulo.textContent = item.titulo;
+
+-            <h3>
+-                💰 Inventario
+-            </h3>
++        const valor = document.createElement('p');
++        valor.textContent = String(item.valor);
+
+-            <p>
+-                $${safe(metricas.valorTotalInventario || 0)}
+-            </p>
++        tarjeta.appendChild(titulo);
++        tarjeta.appendChild(valor);
+
+-        </div>
+-    `;
++        container.appendChild(tarjeta);
++    });
+ }
+\ No newline at end of file

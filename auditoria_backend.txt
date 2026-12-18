@@ -1,0 +1,1819 @@
+diff --git a/public_modular/modulos/inventario/inventario.routes.js b/public_modular/modulos/inventario/inventario.routes.js
+index ec7dad1..867afcb 100644
+--- a/public_modular/modulos/inventario/inventario.routes.js
++++ b/public_modular/modulos/inventario/inventario.routes.js
+@@ -1,1113 +1,857 @@
+ const express = require('express');
++const path = require('path');
++const sqlite3 = require('sqlite3').verbose();
+
+ const router = express.Router();
+
+-// ===============================
+-// DB
+-// ===============================
+-const db = require('../../db');
+-
+-// ===============================
+-// TEST
+-// ===============================
+-router.get('/test', (req, res) => {
+-
+-    res.json({
+-        ok: true,
+-        modulo: 'inventario funcionando'
+-    });
+-});
++// =====================================
++// CONEXIONES SQLITE
++// =====================================
+
+-// ===============================
+-// PRODUCTOS REALES DESDE SQLITE
+-// ===============================
+-router.get('/productos', (req, res) => {
++// Se conserva la conexión compartida para las lecturas.
++const db = require('../../db');
+
+-    const sql = `
+-        SELECT
+-            id,
+-            nombre,
+-            precio,
+-            stock
+-        FROM productos
+-        WHERE activo = 1
+-        ORDER BY id DESC
+-    `;
++// La ruta relativa replica la utilizada por db.js.
++const dbPath = path.resolve(
++    process.cwd(),
++    'pizzeria_modular.db'
++);
+
+-    db.all(sql, [], (err, rows) => {
++// Conexión exclusiva para transacciones de Inventario.
++const txDb = new sqlite3.Database(dbPath);
+
+-        if (err) {
++txDb.configure('busyTimeout', 5000);
+
+-            console.error(
+-                'Error obteniendo productos:',
+-                err
+-            );
++// =====================================
++// HELPERS SQLITE
++// =====================================
+
+-            return res.status(500).json({
+-                ok: false,
+-                error: 'Error obteniendo productos'
++function run(database, sql, params = []) {
++    return new Promise((resolve, reject) => {
++        database.run(sql, params, function (err) {
++            if (err) return reject(err);
++            resolve({
++                lastID: this.lastID,
++                changes: this.changes
+             });
+-        }
+-
+-        res.json(rows);
++        });
+     });
+-});
+-
+-/**
+- * =====================================
+- * CREAR PRODUCTO
+- * =====================================
+- */
+-router.post(
+-
+-    '/productos',
++}
+
+-    (req, res) => {
+-
+-        const {
+-            nombre,
+-            precio,
+-            stock
+-        } = req.body;
+-
+-        // ==========================
+-        // VALIDACIONES
+-        // ==========================
+-        if (!nombre || nombre.trim() === '') {
+-
+-            return res.status(400).json({
+-
+-                ok: false,
++function get(database, sql, params = []) {
++    return new Promise((resolve, reject) => {
++        database.get(sql, params, (err, row) => {
++            if (err) return reject(err);
++            resolve(row);
++        });
++    });
++}
+
+-                error:
+-                    'Nombre requerido'
+-            });
+-        }
++function all(database, sql, params = []) {
++    return new Promise((resolve, reject) => {
++        database.all(sql, params, (err, rows) => {
++            if (err) return reject(err);
++            resolve(rows);
++        });
++    });
++}
+
+-        if (
+-            precio === undefined
+-            ||
+-            isNaN(precio)
+-        ) {
++// =====================================
++// COLA DE TRANSACCIONES
++// =====================================
+
+-            return res.status(400).json({
++let transactionQueue = Promise.resolve();
+
+-                ok: false,
++function withTransaction(callback) {
++    const operation = transactionQueue.then(async () => {
++        await run(txDb, 'BEGIN IMMEDIATE');
+
+-                error:
+-                    'Precio inválido'
+-            });
+-        }
++        try {
++            const result = await callback(txDb);
+
+-        if (
+-            stock === undefined
+-            ||
+-            isNaN(stock)
+-            ||
+-            stock < 0
+-        ) {
++            await run(txDb, 'COMMIT');
+
+-            return res.status(400).json({
++            return result;
+
+-                ok: false,
++        } catch (error) {
++            try {
++                await run(txDb, 'ROLLBACK');
++            } catch (rollbackError) {
++                console.error(
++                    'Error ejecutando ROLLBACK:',
++                    rollbackError
++                );
++            }
+
+-                error:
+-                    'Stock inválido'
+-            });
++            throw error;
+         }
++    });
+
+-        // ==========================
+-        // INSERT
+-        // ==========================
+-        const sql = `
+-            INSERT INTO productos
+-            (
+-                nombre,
+-                precio,
+-                stock,
+-                activo
+-            )
+-            VALUES
+-            (
+-                ?,
+-                ?,
+-                ?,
+-                1
+-            )
+-        `;
+-
+-        db.run(
+-
+-            sql,
+-
+-            [
+-                nombre.trim(),
+-                precio,
+-                stock
+-            ],
+-
+-            function (err) {
+-
+-                if (err) {
++    // Un error no debe bloquear las operaciones siguientes.
++    transactionQueue = operation.catch(() => {});
+
+-                    console.error(
+-                        'Error creando producto:',
+-                        err
+-                    );
++    return operation;
++}
+
+-                    return res.status(500).json({
++// =====================================
++// VALIDACIONES
++// =====================================
+
+-                        ok: false,
++function isValidId(value) {
++    return (
++        typeof value === 'number' &&
++        Number.isSafeInteger(value) &&
++        value > 0
++    );
++}
+
+-                        error:
+-                            'Error creando producto'
+-                    });
+-                }
++function parseRouteId(value) {
++    if (!/^[1-9]\d*$/.test(value)) {
++        return null;
++    }
+
+-                res.json({
++    const id = Number(value);
+
+-                    ok: true,
++    return Number.isSafeInteger(id) ? id : null;
++}
+
+-                    id: this.lastID,
++function isValidNumber(value, minimum = 0) {
++    return (
++        typeof value === 'number' &&
++        Number.isFinite(value) &&
++        value >= minimum
++    );
++}
+
+-                    msg:
+-                        'Producto creado correctamente'
+-                });
+-            }
+-        );
+-    }
+-);
++function isValidName(value) {
++    return (
++        typeof value === 'string' &&
++        value.trim().length > 0
++    );
++}
+
+-/**
+- * =====================================
+- * PRODUCTOS ADMIN
+- * =====================================
+- */
+-router.get(
++function errorResponse(res, error, message) {
++    console.error(message, error);
+
+-    '/productos-admin',
++    return res.status(500).json({
++        ok: false,
++        error: message
++    });
++}
+
+-    (req, res) => {
++// =====================================
++// TEST
++// =====================================
+
+-        const sql = `
+-            SELECT
+-                id,
+-                nombre,
+-                precio,
+-                stock,
+-                activo
+-            FROM productos
+-            ORDER BY nombre ASC
+-        `;
++router.get('/test', (req, res) => {
++    res.json({
++        ok: true,
++        modulo: 'inventario funcionando'
++    });
++});
+
+-        db.all(sql, [], (err, rows) => {
++// =====================================
++// PRODUCTOS ACTIVOS
++// =====================================
+
+-            if (err) {
++router.get('/productos', (req, res) => {
++    const sql = `
++        SELECT id, nombre, precio, stock
++        FROM productos
++        WHERE activo = 1
++        ORDER BY id DESC
++    `;
+
+-                console.error(
+-                    'Error obteniendo productos admin:',
+-                    err
+-                );
++    db.all(sql, [], (err, rows) => {
++        if (err) {
++            return errorResponse(
++                res,
++                err,
++                'Error obteniendo productos'
++            );
++        }
+
+-                return res.status(500).json({
++        res.json(rows);
++    });
++});
+
+-                    ok: false,
++// =====================================
++// CREAR PRODUCTO
++// =====================================
+
+-                    error:
+-                        'Error obteniendo productos'
+-                });
+-            }
++router.post('/productos', async (req, res) => {
++    const { nombre, precio, stock } = req.body || {};
+
+-            res.json(rows);
++    if (!isValidName(nombre)) {
++        return res.status(400).json({
++            ok: false,
++            error: 'Nombre requerido'
+         });
+     }
+-);
+
+-/**
+- * =====================================
+- * INGRESAR STOCK
+- * =====================================
+- */
+-router.post(
+-    '/ingresar-stock',
+-
+-    (req, res) => {
+-
+-        const {
+-            producto_id,
+-            cantidad,
+-            motivo
+-        } = req.body;
+-
+-        // ==========================
+-        // VALIDACIONES
+-        // ==========================
+-        if (!producto_id) {
++    if (!isValidNumber(precio)) {
++        return res.status(400).json({
++            ok: false,
++            error: 'Precio inválido'
++        });
++    }
+
+-            return res.status(400).json({
++    if (!isValidNumber(stock)) {
++        return res.status(400).json({
++            ok: false,
++            error: 'Stock inválido'
++        });
++    }
+
+-                ok: false,
++    try {
++        const result = await withTransaction(database =>
++            run(
++                database,
++                `
++                    INSERT INTO productos
++                    (nombre, precio, stock, activo)
++                    VALUES (?, ?, ?, 1)
++                `,
++                [nombre.trim(), precio, stock]
++            )
++        );
+
+-                error:
+-                    'producto_id requerido'
+-            });
+-        }
++        res.json({
++            ok: true,
++            id: result.lastID,
++            msg: 'Producto creado correctamente'
++        });
+
+-        if (!cantidad || cantidad <= 0) {
++    } catch (error) {
++        errorResponse(
++            res,
++            error,
++            'Error creando producto'
++        );
++    }
++});
+
+-            return res.status(400).json({
++// =====================================
++// PRODUCTOS ADMIN
++// =====================================
+
+-                ok: false,
++router.get('/productos-admin', (req, res) => {
++    const sql = `
++        SELECT id, nombre, precio, stock, activo
++        FROM productos
++        ORDER BY nombre ASC
++    `;
+
+-                error:
+-                    'cantidad inválida'
+-            });
++    db.all(sql, [], (err, rows) => {
++        if (err) {
++            return errorResponse(
++                res,
++                err,
++                'Error obteniendo productos'
++            );
+         }
+
+-        // ==========================
+-        // OBTENER STOCK ACTUAL
+-        // ==========================
+-        const sqlBuscar = `
+-            SELECT stock
+-            FROM productos
+-            WHERE id = ?
+-        `;
+-
+-        db.get(
+-
+-            sqlBuscar,
+-
+-            [producto_id],
+-
+-            (errBuscar, productoActual) => {
+-
+-                if (errBuscar) {
+-
+-                    console.error(
+-                        'Error obteniendo producto:',
+-                        errBuscar
+-                    );
+-
+-                    return res.status(500).json({
+-
+-                        ok: false,
+-
+-                        error:
+-                            'Error obteniendo producto'
+-                    });
+-                }
+-
+-                if (!productoActual) {
+-
+-                    return res.status(404).json({
+-
+-                        ok: false,
++        res.json(rows);
++    });
++});
+
+-                        error:
+-                            'Producto no encontrado'
+-                    });
+-                }
++// =====================================
++// INGRESAR STOCK
++// =====================================
++
++router.post('/ingresar-stock', async (req, res) => {
++    const {
++        producto_id,
++        cantidad,
++        motivo
++    } = req.body || {};
++
++    if (!isValidId(producto_id)) {
++        return res.status(400).json({
++            ok: false,
++            error: 'producto_id inválido'
++        });
++    }
+
+-                const stockAnterior =
+-                    Number(productoActual.stock);
++    if (!isValidNumber(cantidad) || cantidad <= 0) {
++        return res.status(400).json({
++            ok: false,
++            error: 'cantidad inválida'
++        });
++    }
+
+-                // ==========================
+-                // UPDATE STOCK
+-                // ==========================
+-                const sqlUpdate = `
+-                    UPDATE productos
+-                    SET stock = stock + ?
++    const motivoFinal =
++        typeof motivo === 'string' && motivo.trim()
++            ? motivo.trim()
++            : 'Ingreso manual';
++
++    try {
++        await withTransaction(async database => {
++            const producto = await get(
++                database,
++                `
++                    SELECT stock
++                    FROM productos
+                     WHERE id = ?
+-                `;
+-
+-                db.run(
+-
+-                    sqlUpdate,
++                `,
++                [producto_id]
++            );
+
+-                    [
+-                        cantidad,
+-                        producto_id
+-                    ],
+-
+-                    function (errUpdate) {
+-
+-                        if (errUpdate) {
+-
+-                            console.error(
+-                                'Error actualizando stock:',
+-                                errUpdate
+-                            );
+-
+-                            return res.status(500).json({
+-
+-                                ok: false,
+-
+-                                error:
+-                                    'Error actualizando stock'
+-                            });
+-                        }
+-
+-                        const stockNuevo =
+-                            stockAnterior + Number(cantidad);
+-
+-                        // ======================
+-                        // AUDITORÍA
+-                        // ======================
+-                        const sqlAuditoria = `
+-                            INSERT INTO auditoria_productos
+-                            (
+-                                producto_id,
+-                                accion,
+-                                valor_anterior,
+-                                valor_nuevo,
+-                                fecha
+-                            )
+-                            VALUES
+-                            (
+-                                ?,
+-                                ?,
+-                                ?,
+-                                ?,
+-                                datetime('now', 'localtime')
+-                            )
+-                        `;
+-
+-                        const valorAnterior =
+-                            JSON.stringify({
+-                                stock:
+-                                    stockAnterior
+-                            });
+-
+-                        const valorNuevo =
+-                            JSON.stringify({
+-
+-                                stock:
+-                                    stockNuevo,
+-
+-                                cantidad_ingresada:
+-                                    cantidad,
+-
+-                                motivo:
+-                                    motivo || 'Ingreso manual'
+-                            });
+-
+-                        db.run(
+-
+-                            sqlAuditoria,
+-
+-                            [
+-                                producto_id,
+-                                'ingreso_stock',
+-                                valorAnterior,
+-                                valorNuevo
+-                            ],
+-
+-                            (errAuditoria) => {
+-
+-                                if (errAuditoria) {
+-
+-                                    console.error(
+-                                        'Error auditoría stock:',
+-                                        errAuditoria
+-                                    );
+-                                }
+-
+-                                // ======================
+-                                // MOVIMIENTO STOCK
+-                                // ======================
+-                                const sqlMovimiento = `
+-                                    INSERT INTO stock_movimientos
+-                                    (
+-                                        producto_id,
+-                                        tipo,
+-                                        cantidad,
+-                                        motivo,
+-                                        fecha
+-                                    )
+-                                    VALUES
+-                                    (
+-                                        ?,
+-                                        'ingreso',
+-                                        ?,
+-                                        ?,
+-                                        datetime('now', 'localtime')
+-                                    )
+-                                `;
+-
+-                                db.run(
+-
+-                                    sqlMovimiento,
+-
+-                                    [
+-                                        producto_id,
+-                                        cantidad,
+-                                        motivo || 'Ingreso manual'
+-                                    ],
+-
+-                                    (err2) => {
+-
+-                                        if (err2) {
+-
+-                                            console.error(
+-                                                'Error registrando movimiento:',
+-                                                err2
+-                                            );
+-
+-                                            return res.status(500).json({
+-
+-                                                ok: false,
+-
+-                                                error:
+-                                                    'Error registrando movimiento'
+-                                            });
+-                                        }
+-
+-                                        res.json({
+-
+-                                            ok: true,
+-
+-                                            msg:
+-                                                'Stock actualizado correctamente'
+-                                        });
+-                                    }
+-                                );
+-                            }
+-                        );
+-                    }
++            if (!producto) {
++                const error = new Error(
++                    'Producto no encontrado'
+                 );
++                error.status = 404;
++                throw error;
+             }
+-        );
+-    }
+-);
+-
+-/**
+- * =====================================
+- * DESACTIVAR PRODUCTO
+- * =====================================
+- */
+-router.put(
+
+-    '/productos/:id/desactivar',
+-
+-    (req, res) => {
+-
+-        const id = req.params.id;
+-
+-        const sql = `
+-            UPDATE productos
+-            SET activo = 0
+-            WHERE id = ?
+-        `;
+-
+-        db.run(sql, [id], function (err) {
+-
+-            if (err) {
++            const stockAnterior = Number(producto.stock);
+
+-                console.error(
+-                    'Error desactivando producto:',
+-                    err
++            if (!Number.isFinite(stockAnterior) || stockAnterior < 0) {
++                throw new Error(
++                    'El stock actual del producto es inválido'
+                 );
++            }
+
+-                return res.status(500).json({
+-
+-                    ok: false,
++            const stockNuevo = stockAnterior + cantidad;
+
+-                    error:
+-                        'Error desactivando producto'
+-                });
++            if (!Number.isFinite(stockNuevo)) {
++                throw new Error(
++                    'El stock resultante es inválido'
++                );
+             }
+
+-            // ==========================
+-            // AUDITORÍA
+-            // ==========================
+-            const sqlAuditoria = `
+-                INSERT INTO auditoria_productos
+-                (
+-                    producto_id,
+-                    accion,
+-                    valor_anterior,
+-                    valor_nuevo,
+-                    fecha
+-                )
+-                VALUES
+-                (
+-                    ?,
+-                    ?,
+-                    ?,
+-                    ?,
+-                    datetime('now', 'localtime')
+-                )
+-            `;
+-
+-            db.run(
+-
+-                sqlAuditoria,
++            await run(
++                database,
++                `
++                    UPDATE productos
++                    SET stock = ?
++                    WHERE id = ?
++                `,
++                [stockNuevo, producto_id]
++            );
+
++            await run(
++                database,
++                `
++                    INSERT INTO auditoria_productos
++                    (
++                        producto_id,
++                        accion,
++                        valor_anterior,
++                        valor_nuevo,
++                        fecha
++                    )
++                    VALUES (
++                        ?,
++                        ?,
++                        ?,
++                        ?,
++                        datetime('now', 'localtime')
++                    )
++                `,
+                 [
+-                    id,
+-                    'desactivar_producto',
+-
++                    producto_id,
++                    'ingreso_stock',
+                     JSON.stringify({
+-                        estado: 'activo'
++                        stock: stockAnterior
+                     }),
+-
+                     JSON.stringify({
+-                        estado: 'desactivado'
++                        stock: stockNuevo,
++                        cantidad_ingresada: cantidad,
++                        motivo: motivoFinal
+                     })
+-                ],
+-
+-                (errAuditoria) => {
+-
+-                    if (errAuditoria) {
++                ]
++            );
+
+-                        console.error(
+-                            'Error auditoría:',
+-                            errAuditoria
+-                        );
+-                    }
++            await run(
++                database,
++                `
++                    INSERT INTO stock_movimientos
++                    (
++                        producto_id,
++                        tipo,
++                        cantidad,
++                        motivo,
++                        fecha
++                    )
++                    VALUES (
++                        ?,
++                        'ingreso',
++                        ?,
++                        ?,
++                        datetime('now', 'localtime')
++                    )
++                `,
++                [producto_id, cantidad, motivoFinal]
++            );
++        });
+
+-                    res.json({
++        res.json({
++            ok: true,
++            msg: 'Stock actualizado correctamente'
++        });
+
+-                        ok: true,
++    } catch (error) {
++        if (error.status === 404) {
++            return res.status(404).json({
++                ok: false,
++                error: error.message
++            });
++        }
+
+-                        msg:
+-                            'Producto desactivado'
+-                    });
+-                }
+-            );
+-        });
++        errorResponse(
++            res,
++            error,
++            'Error registrando ingreso de stock'
++        );
+     }
+-);
++});
+
+-/**
+- * =====================================
+- * REACTIVAR PRODUCTO
+- * =====================================
+- */
+-router.put(
++// =====================================
++// DESACTIVAR PRODUCTO
++// =====================================
+
+-    '/productos/:id/reactivar',
++router.put(
++    '/productos/:id/desactivar',
++    async (req, res) => {
++        const id = parseRouteId(req.params.id);
+
+-    (req, res) => {
++        if (!id) {
++            return res.status(400).json({
++                ok: false,
++                error: 'ID de producto inválido'
++            });
++        }
+
+-        const id = req.params.id;
++        try {
++            await withTransaction(async database => {
++                const producto = await get(
++                    database,
++                    `
++                        SELECT activo
++                        FROM productos
++                        WHERE id = ?
++                    `,
++                    [id]
++                );
+
+-        const sql = `
+-            UPDATE productos
+-            SET activo = 1
+-            WHERE id = ?
+-        `;
++                if (!producto) {
++                    const error = new Error(
++                        'Producto no encontrado'
++                    );
++                    error.status = 404;
++                    throw error;
++                }
+
+-        db.run(sql, [id], function (err) {
++                if (Number(producto.activo) !== 1) {
++                    const error = new Error(
++                        'El producto ya está desactivado'
++                    );
++                    error.status = 409;
++                    throw error;
++                }
+
+-            if (err) {
++                await run(
++                    database,
++                    `
++                        UPDATE productos
++                        SET activo = 0
++                        WHERE id = ?
++                    `,
++                    [id]
++                );
+
+-                console.error(
+-                    'Error reactivando producto:',
+-                    err
++                await run(
++                    database,
++                    `
++                        INSERT INTO auditoria_productos
++                        (
++                            producto_id,
++                            accion,
++                            valor_anterior,
++                            valor_nuevo,
++                            fecha
++                        )
++                        VALUES (
++                            ?,
++                            ?,
++                            ?,
++                            ?,
++                            datetime('now', 'localtime')
++                        )
++                    `,
++                    [
++                        id,
++                        'desactivar_producto',
++                        JSON.stringify({ estado: 'activo' }),
++                        JSON.stringify({ estado: 'desactivado' })
++                    ]
+                 );
++            });
+
+-                return res.status(500).json({
++            res.json({
++                ok: true,
++                msg: 'Producto desactivado'
++            });
+
++        } catch (error) {
++            if (error.status) {
++                return res.status(error.status).json({
+                     ok: false,
+-
+-                    error:
+-                        'Error reactivando producto'
++                    error: error.message
+                 });
+             }
+
+-            // ==========================
+-            // AUDITORÍA
+-            // ==========================
+-            const sqlAuditoria = `
+-                INSERT INTO auditoria_productos
+-                (
+-                    producto_id,
+-                    accion,
+-                    valor_anterior,
+-                    valor_nuevo,
+-                    fecha
+-                )
+-                VALUES
+-                (
+-                    ?,
+-                    ?,
+-                    ?,
+-                    ?,
+-                    datetime('now', 'localtime')
+-                )
+-            `;
+-
+-            db.run(
+-
+-                sqlAuditoria,
+-
+-                [
+-                    id,
+-                    'reactivar_producto',
+-
+-                    JSON.stringify({
+-                        estado: 'desactivado'
+-                    }),
+-
+-                    JSON.stringify({
+-                        estado: 'activo'
+-                    })
+-                ],
+-
+-                (errAuditoria) => {
+-
+-                    if (errAuditoria) {
+-
+-                        console.error(
+-                            'Error auditoría:',
+-                            errAuditoria
+-                        );
+-                    }
+-
+-                    res.json({
+-
+-                        ok: true,
+-
+-                        msg:
+-                            'Producto reactivado'
+-                    });
+-                }
++            errorResponse(
++                res,
++                error,
++                'Error desactivando producto'
+             );
+-        });
++        }
+     }
+ );
+
+-/**
+- * =====================================
+- * EDITAR PRODUCTO
+- * =====================================
+- */
+-router.put(
+-
+-    '/productos/:id',
+-
+-    (req, res) => {
+-
+-        const id = req.params.id;
+-
+-        const {
+-            nombre,
+-            precio
+-        } = req.body;
+-
+-        // ==========================
+-        // VALIDACIONES
+-        // ==========================
+-        if (!nombre || nombre.trim() === '') {
+-
+-            return res.status(400).json({
+-
+-                ok: false,
+-
+-                error:
+-                    'Nombre requerido'
+-            });
+-        }
++// =====================================
++// REACTIVAR PRODUCTO
++// =====================================
+
+-        if (
+-            precio === undefined
+-            ||
+-            isNaN(precio)
+-        ) {
++router.put(
++    '/productos/:id/reactivar',
++    async (req, res) => {
++        const id = parseRouteId(req.params.id);
+
++        if (!id) {
+             return res.status(400).json({
+-
+                 ok: false,
+-
+-                error:
+-                    'Precio inválido'
++                error: 'ID de producto inválido'
+             });
+         }
+
+-        // ==========================
+-        // PRODUCTO ACTUAL
+-        // ==========================
+-        const sqlBuscar = `
+-            SELECT
+-                nombre,
+-                precio
+-            FROM productos
+-            WHERE id = ?
+-        `;
+-
+-        db.get(
+-
+-            sqlBuscar,
+-
+-            [id],
+-
+-            (errBuscar, productoActual) => {
+-
+-                if (errBuscar) {
++        try {
++            await withTransaction(async database => {
++                const producto = await get(
++                    database,
++                    `
++                        SELECT activo
++                        FROM productos
++                        WHERE id = ?
++                    `,
++                    [id]
++                );
+
+-                    console.error(
+-                        'Error buscando producto:',
+-                        errBuscar
++                if (!producto) {
++                    const error = new Error(
++                        'Producto no encontrado'
+                     );
+-
+-                    return res.status(500).json({
+-
+-                        ok: false,
+-
+-                        error:
+-                            'Error buscando producto'
+-                    });
++                    error.status = 404;
++                    throw error;
+                 }
+
+-                if (!productoActual) {
+-
+-                    return res.status(404).json({
+-
+-                        ok: false,
+-
+-                        error:
+-                            'Producto no encontrado'
+-                    });
++                if (Number(producto.activo) !== 0) {
++                    const error = new Error(
++                        'El producto ya está activo'
++                    );
++                    error.status = 409;
++                    throw error;
+                 }
+
+-                // ==========================
+-                // UPDATE
+-                // ==========================
+-                const sqlUpdate = `
+-                    UPDATE productos
+-                    SET
+-                        nombre = ?,
+-                        precio = ?
+-                    WHERE id = ?
+-                `;
+-
+-                db.run(
+-
+-                    sqlUpdate,
+-
+-                    [
+-                        nombre.trim(),
+-                        precio,
+-                        id
+-                    ],
+-
+-                    function (errUpdate) {
+-
+-                        if (errUpdate) {
+-
+-                            console.error(
+-                                'Error editando producto:',
+-                                errUpdate
+-                            );
+-
+-                            return res.status(500).json({
+-
+-                                ok: false,
+-
+-                                error:
+-                                    'Error editando producto'
+-                            });
+-                        }
+-
+-                        // ======================
+-                        // AUDITORÍA
+-                        // ======================
+-                        const sqlAuditoria = `
+-                            INSERT INTO auditoria_productos
+-                            (
+-                                producto_id,
+-                                accion,
+-                                valor_anterior,
+-                                valor_nuevo,
+-                                fecha
+-                            )
+-                            VALUES
+-                            (
+-                                ?,
+-                                ?,
+-                                ?,
+-                                ?,
+-                                datetime('now', 'localtime')
+-                            )
+-                        `;
+-
+-                        const valorAnterior =
+-                            JSON.stringify({
+-
+-                                nombre:
+-                                    productoActual.nombre,
+-
+-                                precio:
+-                                    productoActual.precio
+-                            });
+-
+-                        const valorNuevo =
+-                            JSON.stringify({
+-
+-                                nombre:
+-                                    nombre.trim(),
+-
+-                                precio:
+-                                    precio
+-                            });
+-
+-                        db.run(
+-
+-                            sqlAuditoria,
+-
+-                            [
+-                                id,
+-                                'editar_producto',
+-                                valorAnterior,
+-                                valorNuevo
+-                            ],
+-
+-                            (errAuditoria) => {
+-
+-                                if (errAuditoria) {
+-
+-                                    console.error(
+-                                        'Error registrando auditoría:',
+-                                        errAuditoria
+-                                    );
+-
+-                                    return res.status(500).json({
+-
+-                                        ok: false,
+-
+-                                        error:
+-                                            'Producto actualizado pero auditoría falló'
+-                                    });
+-                                }
+-
+-                                res.json({
+-
+-                                    ok: true,
+-
+-                                    msg:
+-                                        'Producto actualizado'
+-                                });
+-                            }
+-                        );
+-                    }
++                await run(
++                    database,
++                    `
++                        UPDATE productos
++                        SET activo = 1
++                        WHERE id = ?
++                    `,
++                    [id]
+                 );
+-            }
+-        );
+-    }
+-);
+-
+-/**
+- * =====================================
+- * HISTORIAL AUDITORÍA
+- * =====================================
+- */
+-router.get(
+-
+-    '/auditoria',
+-
+-    (req, res) => {
+
+-        const sql = `
+-            SELECT
+-                a.id,
+-                a.producto_id,
+-                p.nombre AS producto_nombre,
+-                a.accion,
+-                a.valor_anterior,
+-                a.valor_nuevo,
+-                a.fecha
+-            FROM auditoria_productos a
+-
+-            LEFT JOIN productos p
+-                ON p.id = a.producto_id
+-
+-            ORDER BY a.fecha DESC
+-
+-            LIMIT 50
+-        `;
+-
+-        db.all(sql, [], (err, rows) => {
+-
+-            if (err) {
+-
+-                console.error(
+-                    'Error obteniendo auditoría:',
+-                    err
++                await run(
++                    database,
++                    `
++                        INSERT INTO auditoria_productos
++                        (
++                            producto_id,
++                            accion,
++                            valor_anterior,
++                            valor_nuevo,
++                            fecha
++                        )
++                        VALUES (
++                            ?,
++                            ?,
++                            ?,
++                            ?,
++                            datetime('now', 'localtime')
++                        )
++                    `,
++                    [
++                        id,
++                        'reactivar_producto',
++                        JSON.stringify({ estado: 'desactivado' }),
++                        JSON.stringify({ estado: 'activo' })
++                    ]
+                 );
++            });
+
+-                return res.status(500).json({
++            res.json({
++                ok: true,
++                msg: 'Producto reactivado'
++            });
+
++        } catch (error) {
++            if (error.status) {
++                return res.status(error.status).json({
+                     ok: false,
+-
+-                    error:
+-                        'Error obteniendo auditoría'
++                    error: error.message
+                 });
+             }
+
+-            res.json(rows);
+-        });
++            errorResponse(
++                res,
++                error,
++                'Error reactivando producto'
++            );
++        }
+     }
+ );
+
+-/**
+- * =====================================
+- * HISTORIAL MOVIMIENTOS STOCK
+- * =====================================
+- */
+-router.get(
+-
+-    '/movimientos',
+-
+-    (req, res) => {
+-
+-        const sql = `
+-            SELECT
+-
+-                sm.id,
+-
+-                sm.producto_id,
+-
+-                p.nombre AS producto_nombre,
+-
+-                sm.tipo,
+-
+-                sm.cantidad,
++// =====================================
++// EDITAR PRODUCTO
++// =====================================
+
+-                sm.motivo,
++router.put('/productos/:id', async (req, res) => {
++    const id = parseRouteId(req.params.id);
++    const { nombre, precio } = req.body || {};
+
+-                sm.referencia_id,
+-
+-                sm.usuario,
+-
+-                sm.stock_anterior,
+-
+-                sm.stock_nuevo,
+-
+-                sm.observacion,
+-
+-                sm.fecha
+-
+-            FROM stock_movimientos sm
+-
+-            LEFT JOIN productos p
+-                ON p.id = sm.producto_id
+-
+-            ORDER BY sm.fecha DESC
++    if (!id) {
++        return res.status(400).json({
++            ok: false,
++            error: 'ID de producto inválido'
++        });
++    }
+
+-            LIMIT 100
+-        `;
++    if (!isValidName(nombre)) {
++        return res.status(400).json({
++            ok: false,
++            error: 'Nombre requerido'
++        });
++    }
+
+-        db.all(sql, [], (err, rows) => {
++    if (!isValidNumber(precio)) {
++        return res.status(400).json({
++            ok: false,
++            error: 'Precio inválido'
++        });
++    }
+
+-            if (err) {
++    try {
++        await withTransaction(async database => {
++            const producto = await get(
++                database,
++                `
++                    SELECT nombre, precio
++                    FROM productos
++                    WHERE id = ?
++                `,
++                [id]
++            );
+
+-                console.error(
+-                    'Error obteniendo movimientos:',
+-                    err
++            if (!producto) {
++                const error = new Error(
++                    'Producto no encontrado'
+                 );
+-
+-                return res.status(500).json({
+-
+-                    ok: false,
+-
+-                    error:
+-                        'Error obteniendo movimientos'
+-                });
++                error.status = 404;
++                throw error;
+             }
+
+-            res.json(rows);
+-        });
+-    }
+-);
+-
+-/**
+- * =====================================
+- * MÉTRICAS INVENTARIO
+- * =====================================
+- */
+-router.get(
++            await run(
++                database,
++                `
++                    UPDATE productos
++                    SET nombre = ?, precio = ?
++                    WHERE id = ?
++                `,
++                [nombre.trim(), precio, id]
++            );
+
+-    '/metricas',
++            await run(
++                database,
++                `
++                    INSERT INTO auditoria_productos
++                    (
++                        producto_id,
++                        accion,
++                        valor_anterior,
++                        valor_nuevo,
++                        fecha
++                    )
++                    VALUES (
++                        ?,
++                        ?,
++                        ?,
++                        ?,
++                        datetime('now', 'localtime')
++                    )
++                `,
++                [
++                    id,
++                    'editar_producto',
++                    JSON.stringify({
++                        nombre: producto.nombre,
++                        precio: producto.precio
++                    }),
++                    JSON.stringify({
++                        nombre: nombre.trim(),
++                        precio
++                    })
++                ]
++            );
++        });
+
+-    (req, res) => {
++        res.json({
++            ok: true,
++            msg: 'Producto actualizado'
++        });
+
+-        const sql = `
+-            SELECT
++    } catch (error) {
++        if (error.status === 404) {
++            return res.status(404).json({
++                ok: false,
++                error: error.message
++            });
++        }
+
+-                COUNT(
+-                    CASE
+-                        WHEN activo = 1
+-                        THEN 1
+-                    END
+-                ) AS productosActivos,
++        errorResponse(
++            res,
++            error,
++            'Error editando producto'
++        );
++    }
++});
+
+-                COUNT(
+-                    CASE
+-                        WHEN activo = 0
+-                        THEN 1
+-                    END
+-                ) AS productosInactivos,
++// =====================================
++// HISTORIAL AUDITORÍA
++// =====================================
+
+-                COUNT(
+-                    CASE
+-                        WHEN stock <= 5
+-                        THEN 1
+-                    END
+-                ) AS productosCriticos,
++router.get('/auditoria', (req, res) => {
++    const sql = `
++        SELECT
++            a.id,
++            a.producto_id,
++            p.nombre AS producto_nombre,
++            a.accion,
++            a.valor_anterior,
++            a.valor_nuevo,
++            a.fecha
++        FROM auditoria_productos a
++        LEFT JOIN productos p
++            ON p.id = a.producto_id
++        ORDER BY a.fecha DESC
++        LIMIT 50
++    `;
+
+-                COUNT(
+-                    CASE
+-                        WHEN stock <= 0
+-                        THEN 1
+-                    END
+-                ) AS productosSinStock,
++    db.all(sql, [], (err, rows) => {
++        if (err) {
++            return errorResponse(
++                res,
++                err,
++                'Error obteniendo auditoría'
++            );
++        }
+
+-                ROUND(
+-                    SUM(precio * stock),
+-                    2
+-                ) AS valorTotalInventario
++        res.json(rows);
++    });
++});
+
+-            FROM productos
+-        `;
++// =====================================
++// HISTORIAL MOVIMIENTOS STOCK
++// =====================================
+
+-        db.get(sql, [], (err, row) => {
++router.get('/movimientos', (req, res) => {
++    const sql = `
++        SELECT
++            sm.id,
++            sm.producto_id,
++            p.nombre AS producto_nombre,
++            sm.tipo,
++            sm.cantidad,
++            sm.motivo,
++            sm.referencia_id,
++            sm.usuario,
++            sm.stock_anterior,
++            sm.stock_nuevo,
++            sm.observacion,
++            sm.fecha
++        FROM stock_movimientos sm
++        LEFT JOIN productos p
++            ON p.id = sm.producto_id
++        ORDER BY sm.fecha DESC
++        LIMIT 100
++    `;
+
+-            if (err) {
++    db.all(sql, [], (err, rows) => {
++        if (err) {
++            return errorResponse(
++                res,
++                err,
++                'Error obteniendo movimientos'
++            );
++        }
+
+-                console.error(
+-                    'Error obteniendo métricas:',
+-                    err
+-                );
++        res.json(rows);
++    });
++});
+
+-                return res.status(500).json({
++// =====================================
++// MÉTRICAS INVENTARIO
++// =====================================
+
+-                    ok: false,
++router.get('/metricas', (req, res) => {
++    const sql = `
++        SELECT
++            COUNT(
++                CASE WHEN activo = 1 THEN 1 END
++            ) AS productosActivos,
+
+-                    error:
+-                        'Error obteniendo métricas'
+-                });
+-            }
++            COUNT(
++                CASE WHEN activo = 0 THEN 1 END
++            ) AS productosInactivos,
+
+-            res.json({
++            COUNT(
++                CASE WHEN stock <= 5 THEN 1 END
++            ) AS productosCriticos,
+
+-                productosActivos:
+-                    row.productosActivos || 0,
++            COUNT(
++                CASE WHEN stock <= 0 THEN 1 END
++            ) AS productosSinStock,
+
+-                productosInactivos:
+-                    row.productosInactivos || 0,
++            ROUND(
++                SUM(precio * stock),
++                2
++            ) AS valorTotalInventario
+
+-                productosCriticos:
+-                    row.productosCriticos || 0,
++        FROM productos
++    `;
+
+-                productosSinStock:
+-                    row.productosSinStock || 0,
++    db.get(sql, [], (err, row) => {
++        if (err) {
++            return errorResponse(
++                res,
++                err,
++                'Error obteniendo métricas'
++            );
++        }
+
+-                valorTotalInventario:
+-                    row.valorTotalInventario || 0
+-            });
++        res.json({
++            productosActivos: row.productosActivos || 0,
++            productosInactivos: row.productosInactivos || 0,
++            productosCriticos: row.productosCriticos || 0,
++            productosSinStock: row.productosSinStock || 0,
++            valorTotalInventario:
++                row.valorTotalInventario || 0
+         });
+-    }
+-);
++    });
++});
+
+ module.exports = router;
+\ No newline at end of file

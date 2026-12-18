@@ -1,0 +1,88 @@
+.
+├── auditoria_backend.txt
+├── auditoria_frontend.txt
+├── herramientas de sql.txt
+├── modulos
+│   └── cajaControl
+│       └── cajaControl.routes.js
+├── package-lock.json
+├── package.json
+├── pizzeria_modular.db
+├── public_modular
+│   ├── caja_control.html
+│   ├── caja.html
+│   ├── core
+│   │   ├── alerts.js
+│   │   ├── api.js
+│   │   ├── app.js
+│   │   ├── dom.js
+│   │   └── formatters.js
+│   ├── css
+│   │   ├── caja_control.css
+│   │   ├── caja.css
+│   │   ├── inventario.css
+│   │   └── venta.css
+│   ├── dashboard.css
+│   ├── dashboard.html
+│   ├── dashboard.js
+│   ├── db.js
+│   ├── index.html
+│   ├── inventario.html
+│   ├── js
+│   │   ├── caja.js
+│   │   ├── inventario.js
+│   │   └── venta.js
+│   ├── modulos
+│   │   ├── caja
+│   │   │   └── caja_control.js
+│   │   ├── dashboard
+│   │   │   ├── dashboard.api.js
+│   │   │   ├── dashboard.render.js
+│   │   │   ├── dashboard.routes.js
+│   │   │   └── dashboard.ui.js
+│   │   ├── inventario
+│   │   │   ├── api.js
+│   │   │   ├── inventario.routes.js
+│   │   │   ├── render.js
+│   │   │   └── ui.js
+│   │   ├── pedidos
+│   │   │   ├── pedidos.actions.js
+│   │   │   ├── pedidos.api.js
+│   │   │   ├── pedidos.audio.js
+│   │   │   ├── pedidos.config.js
+│   │   │   ├── pedidos.constants.js
+│   │   │   ├── pedidos.controller.js
+│   │   │   ├── pedidos.data.js
+│   │   │   ├── pedidos.ia.js
+│   │   │   ├── pedidos.ia.monitor.js
+│   │   │   ├── pedidos.init.js
+│   │   │   ├── pedidos.model.js
+│   │   │   ├── pedidos.monitor.js
+│   │   │   ├── pedidos.polling.js
+│   │   │   ├── pedidos.render.js
+│   │   │   ├── pedidos.routes.js
+│   │   │   ├── pedidos.sla.js
+│   │   │   ├── pedidos.state.js
+│   │   │   ├── pedidos.ui.js
+│   │   │   └── pedidos.utils.js
+│   │   ├── produccion
+│   │   │   ├── produccion.model.js
+│   │   │   └── produccion.routes.js
+│   │   ├── reportes
+│   │   │   └── reportes.routes.js
+│   │   └── ventas
+│   │       ├── ventas.controller.js
+│   │       ├── ventas.model.js
+│   │       └── ventas.routes.js
+│   ├── pedidos.css
+│   ├── pedidos.html
+│   ├── pedidos.js
+│   ├── reportes.css
+│   ├── reportes.html
+│   ├── reportes.js
+│   ├── sounds
+│   │   ├── caja_registradora.mp3
+│   │   └── warning.mp3
+│   └── venta.html
+├── server_modular.js
+└── verificar.js
