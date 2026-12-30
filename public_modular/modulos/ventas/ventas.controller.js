@@ -1,4 +1,5 @@
-// modulos/ventas/ventas.controller.js
+
+const db = require('../../db');
 
 const {
     validarStock,
@@ -8,200 +9,105 @@ const {
     insertarDetalle
 } = require('./ventas.model');
 
-const db = require('../../db');
-
 /**
- * ===================================
- * VERIFICAR SI HAY CAJA ABIERTA
- * ===================================
+ * =====================================
+ * VERIFICAR CAJA ABIERTA
+ * =====================================
  */
-function verificarCajaAbierta() {
+function verificarCajaAbierta(tx) {
 
     return new Promise((resolve, reject) => {
 
-        const sql = `
-            SELECT *
-            FROM caja
-            ORDER BY id DESC
-            LIMIT 1
-        `;
+        tx.get(
+            `SELECT * FROM caja ORDER BY id DESC LIMIT 1`,
+            [],
+            (error, row) => {
 
-        db.get(sql, [], (err, row) => {
+                if (error) return reject(error);
 
-            if (err) {
-                return reject(err);
-            }
-
-            // Si no hay movimientos
-            if (!row) {
-                return resolve(false);
-            }
-
-            // Caja abierta si el último movimiento
-            // NO es cierre
-            resolve(row.tipo !== 'cierre');
-        });
-    });
-}
-
-/**
- * ===================================
- * REGISTRAR INGRESO EN CAJA
- * ===================================
- */
-function registrarIngresoCaja(
-    monto,
-    ventaId
-) {
-
-    return new Promise((resolve, reject) => {
-
-        const sql = `
-            INSERT INTO caja
-            (
-                tipo,
-                monto,
-                descripcion,
-                fecha
-            )
-            VALUES
-            (
-                'ingreso',
-                ?,
-                ?,
-                datetime('now', 'localtime')
-            )
-        `;
-
-        const descripcion =
-            `Venta automática #${ventaId}`;
-
-        db.run(
-            sql,
-            [monto, descripcion],
-            function (err) {
-
-                if (err) {
-                    return reject(err);
-                }
-
-                resolve(true);
+                resolve(row && row.tipo !== 'cierre');
             }
         );
+
     });
+
 }
 
 /**
- * ===================================
- * CREAR VENTA COMPLETA
- * ===================================
+ * =====================================
+ * REGISTRAR INGRESO EN CAJA
+ * =====================================
  */
-function crearVenta(data) {
+function registrarIngresoCaja(tx, monto, ventaId) {
 
-    return new Promise(async (
-        resolve,
-        reject
-    ) => {
+    return new Promise((resolve, reject) => {
 
-        try {
+        tx.run(
+            `INSERT INTO caja (tipo, monto, descripcion)
+             VALUES (?, ?, ?)`,
+            [
+                'ingreso',
+                monto,
+                `Venta automática #${ventaId}`
+            ],
+            function (error) {
 
-            // =========================
-            // VALIDAR CAJA ABIERTA
-            // =========================
-            const cajaAbierta =
-                await verificarCajaAbierta();
+                if (error) return reject(error);
 
-            if (!cajaAbierta) {
+                resolve({
+                    lastID: this.lastID,
+                    changes: this.changes
+                });
 
-                return reject(
-                    new Error(
-                        "No hay caja abierta"
-                    )
-                );
             }
+        );
 
-// =========================
-// VALIDAR STOCK
-// =========================
-await validarStock(
-    data.detalle
-);
-
-            // =========================
-            // INSERTAR VENTA
-            // =========================
-            insertarVenta(
-                data,
-                (err, ventaId) => {
-
-                    if (err) {
-                        return reject(err);
-                    }
-
-                    // =====================
-                    // INSERTAR DETALLE
-                    // =====================
-                    insertarDetalle(
-                        data.detalle,
-                        ventaId,
-
-                        async (err2) => {
-
-                            if (err2) {
-                                return reject(err2);
-                            }
-
-                            // =====================
-// DESCONTAR STOCK
-// =====================
-await descontarStock(
-    data.detalle
-);
-
-// =====================
-// REGISTRAR MOVIMIENTO
-// =====================
-await registrarMovimientoStock(
-    data.detalle,
-    ventaId
-);   
-
-                            try {
-
-                                // =====================
-                                // REGISTRAR INGRESO
-                                // EN CAJA
-                                // =====================
-                                await registrarIngresoCaja(
-                                    data.total,
-                                    ventaId
-                                );
-
-                                resolve({
-
-                                    ok: true,
-
-                                    msg:
-                                        "Venta guardada correctamente",
-
-                                    ventaId:
-                                        ventaId
-                                });
-
-                            } catch (errorCaja) {
-
-                                reject(errorCaja);
-                            }
-                        }
-                    );
-                }
-            );
-
-        } catch (error) {
-
-            reject(error);
-        }
     });
+
+}
+
+/**
+ * =====================================
+ * CREAR VENTA
+ * =====================================
+ */
+async function crearVenta(data) {
+
+    return db.withTransaction(async tx => {
+
+        // 1. Verificar que la caja esté abierta.
+        const cajaAbierta = await verificarCajaAbierta(tx);
+
+        if (!cajaAbierta) {
+            throw new Error('No hay caja abierta');
+        }
+
+        // 2. Validar stock disponible.
+        await validarStock(tx, data.detalle);
+
+        // 3. Registrar la venta.
+        const ventaId = await insertarVenta(tx, data);
+
+        // 4. Registrar los detalles.
+        await insertarDetalle(tx, data.detalle, ventaId);
+
+        // 5. Descontar stock.
+        await descontarStock(tx, data.detalle);
+
+        // 6. Registrar movimientos de inventario.
+        await registrarMovimientoStock(tx, data.detalle, ventaId);
+
+        // 7. Registrar el ingreso en Caja.
+        await registrarIngresoCaja(tx, data.total, ventaId);
+
+        return {
+            ok: true,
+            msg: 'Venta guardada correctamente',
+            ventaId
+        };
+
+    });
+
 }
 
 module.exports = {

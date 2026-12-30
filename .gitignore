@@ -33,3 +33,6 @@ coverage/
 # Copias locales de seguridad
 *.backup.db
 *.save
+
+# Base de datos local de pruebas
+pizzeria_pruebas.db

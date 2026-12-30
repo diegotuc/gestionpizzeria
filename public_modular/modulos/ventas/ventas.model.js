@@ -1,91 +1,88 @@
+
 // modulos/ventas/ventas.model.js
 
-const db = require('../../db');
+/**
+ * =====================================
+ * UTILIDADES SQL TRANSACCIONALES
+ * =====================================
+ */
+
+function ejecutar(tx, sql, params = []) {
+
+    return new Promise((resolve, reject) => {
+
+        tx.run(sql, params, function (err) {
+
+            if (err) {
+                return reject(err);
+            }
+
+            resolve({
+                lastID: this.lastID,
+                changes: this.changes
+            });
+        });
+    });
+}
+
+function consultar(tx, sql, params = []) {
+
+    return new Promise((resolve, reject) => {
+
+        tx.get(sql, params, (err, row) => {
+
+            if (err) {
+                return reject(err);
+            }
+
+            resolve(row);
+        });
+    });
+}
 
 /**
  * =====================================
  * VALIDAR STOCK DISPONIBLE
  * =====================================
  */
-function validarStock(detalle) {
 
-    return new Promise((resolve, reject) => {
+async function validarStock(tx, detalle) {
 
-        // =============================
-        // SIN PRODUCTOS
-        // =============================
-        if (!detalle || detalle.length === 0) {
+    if (!detalle || detalle.length === 0) {
+        throw new Error('No hay productos');
+    }
 
-            return reject(
-                new Error('No hay productos')
+    for (const item of detalle) {
+
+        const sql = `
+            SELECT
+                id,
+                nombre,
+                stock
+            FROM productos
+            WHERE id = ?
+        `;
+
+        const producto = await consultar(
+            tx,
+            sql,
+            [item.producto_id]
+        );
+
+        if (!producto) {
+            throw new Error(
+                `Producto inexistente ID ${item.producto_id}`
             );
         }
 
-        let pendientes = detalle.length;
-
-        // =============================
-        // VALIDAR UNO POR UNO
-        // =============================
-        detalle.forEach(item => {
-
-            const sql = `
-                SELECT
-                    id,
-                    nombre,
-                    stock
-                FROM productos
-                WHERE id = ?
-            `;
-
-            db.get(
-                sql,
-                [item.producto_id],
-
-                (err, producto) => {
-
-                    if (err) {
-                        return reject(err);
-                    }
-
-                    // =====================
-                    // PRODUCTO INEXISTENTE
-                    // =====================
-                    if (!producto) {
-
-                        return reject(
-                            new Error(
-                                `Producto inexistente ID ${item.producto_id}`
-                            )
-                        );
-                    }
-
-                    // =====================
-                    // STOCK INSUFICIENTE
-                    // =====================
-                    if (
-                        producto.stock <
-                        item.cantidad
-                    ) {
-
-                        return reject(
-                            new Error(
-                                `Stock insuficiente para ${producto.nombre}`
-                            )
-                        );
-                    }
-
-                    pendientes--;
-
-                    // =====================
-                    // TODO OK
-                    // =====================
-                    if (pendientes === 0) {
-                        resolve(true);
-                    }
-                }
+        if (producto.stock < item.cantidad) {
+            throw new Error(
+                `Stock insuficiente para ${producto.nombre}`
             );
-        });
-    });
+        }
+    }
+
+    return true;
 }
 
 /**
@@ -93,59 +90,34 @@ function validarStock(detalle) {
  * DESCONTAR STOCK REAL
  * =====================================
  */
-function descontarStock(detalle) {
 
-    return new Promise((resolve, reject) => {
+async function descontarStock(tx, detalle) {
 
-        let pendientes = detalle.length;
+    for (const item of detalle) {
 
-        detalle.forEach(item => {
+        const sql = `
+            UPDATE productos
+            SET stock = stock - ?
+            WHERE id = ?
+            AND stock >= ?
+        `;
 
-            // =========================
-            // UPDATE SEGURO
-            // =========================
-            const sql = `
-                UPDATE productos
-                SET stock = stock - ?
-                WHERE id = ?
-                AND stock >= ?
-            `;
+        const resultado = await ejecutar(
+            tx,
+            sql,
+            [
+                item.cantidad,
+                item.producto_id,
+                item.cantidad
+            ]
+        );
 
-            db.run(
-                sql,
-                [
-                    item.cantidad,
-                    item.producto_id,
-                    item.cantidad
-                ],
+        if (resultado.changes === 0) {
+            throw new Error('Stock insuficiente');
+        }
+    }
 
-                function (err) {
-
-                    if (err) {
-                        return reject(err);
-                    }
-
-                    // =====================
-                    // BLOQUEO STOCK NEGATIVO
-                    // =====================
-                    if (this.changes === 0) {
-
-                        return reject(
-                            new Error(
-                                'Stock insuficiente'
-                            )
-                        );
-                    }
-
-                    pendientes--;
-
-                    if (pendientes === 0) {
-                        resolve(true);
-                    }
-                }
-            );
-        });
-    });
+    return true;
 }
 
 /**
@@ -153,142 +125,84 @@ function descontarStock(detalle) {
  * REGISTRAR MOVIMIENTO STOCK
  * =====================================
  */
-function registrarMovimientoStock(
-    detalle,
-    ventaId = null,
-    referencia_id,
-    stock_anterior,
-    stock_nuevo
 
+async function registrarMovimientoStock(
+    tx,
+    detalle,
+    ventaId = null
 ) {
 
-    return new Promise((resolve, reject) => {
+    if (!detalle || detalle.length === 0) {
+        return true;
+    }
 
-        if (!detalle || detalle.length === 0) {
+    for (const item of detalle) {
 
-            return resolve(true);
-        }
-
-        let pendientes = detalle.length;
-
-        detalle.forEach(item => {
-
-            // =========================
-            // OBTENER STOCK ACTUAL
-            // =========================
-            const sqlBuscar = `
+        const producto = await consultar(
+            tx,
+            `
                 SELECT stock
                 FROM productos
                 WHERE id = ?
-            `;
+            `,
+            [item.producto_id]
+        );
 
-            db.get(
+        if (!producto) {
+            throw new Error('Producto no encontrado');
+        }
 
-                sqlBuscar,
+        const stockNuevo = Number(producto.stock);
 
-                [item.producto_id],
+        const stockAnterior =
+            stockNuevo + Number(item.cantidad);
 
-                (errBuscar, producto) => {
+        const sqlMovimiento = `
+            INSERT INTO stock_movimientos
+            (
+                producto_id,
+                tipo,
+                cantidad,
+                motivo,
+                referencia_id,
+                usuario,
+                stock_anterior,
+                stock_nuevo,
+                observacion,
+                fecha
+            )
+            VALUES
+            (
+                ?,
+                'venta',
+                ?,
+                ?,
+                ?,
+                ?,
+                ?,
+                ?,
+                ?,
+                datetime('now', 'localtime')
+            )
+        `;
 
-                    if (errBuscar) {
+        await ejecutar(
+            tx,
+            sqlMovimiento,
+            [
+                item.producto_id,
+                item.cantidad,
+                'Venta automática',
+                ventaId,
+                'sistema',
+                stockAnterior,
+                stockNuevo,
+                `Venta #${ventaId}`
+            ]
+        );
+    }
 
-                        return reject(errBuscar);
-                    }
-
-                    if (!producto) {
-
-                        return reject(
-                            new Error(
-                                'Producto no encontrado'
-                            )
-                        );
-                    }
-
-                    // =========================
-                    // STOCKS
-                    // =========================
-                    const stockNuevo =
-                        Number(producto.stock);
-
-                    const stockAnterior =
-                        stockNuevo +
-                        Number(item.cantidad);
-
-                    // =========================
-                    // INSERT MOVIMIENTO
-                    // =========================
-                    const sqlMovimiento = `
-                        INSERT INTO stock_movimientos
-                        (
-                            producto_id,
-                            tipo,
-                            cantidad,
-                            motivo,
-                            referencia_id,
-                            usuario,
-                            stock_anterior,
-                            stock_nuevo,
-                            observacion,
-                            fecha
-                        )
-                        VALUES
-                        (
-                            ?,
-                            'venta',
-                            ?,
-                            ?,
-                            ?,
-                            ?,
-                            ?,
-                            ?,
-                            ?,
-                            datetime('now', 'localtime')
-                        )
-                    `;
-
-                    db.run(
-
-                        sqlMovimiento,
-
-                        [
-                            item.producto_id,
-
-                            item.cantidad,
-
-                            'Venta automática',
-
-                            ventaId,
-
-                            'sistema',
-
-                            stockAnterior,
-
-                            stockNuevo,
-
-                            `Venta #${ventaId}`
-                        ],
-
-                        (errInsert) => {
-
-                            if (errInsert) {
-
-                                return reject(
-                                    errInsert
-                                );
-                            }
-
-                            pendientes--;
-
-                            if (pendientes === 0) {
-
-                                resolve(true);
-                            }
-                        }
-                    );
-                }
-            );
-        });
-    });
+    return true;
 }
 
 /**
@@ -296,13 +210,8 @@ function registrarMovimientoStock(
  * INSERTAR VENTA
  * =====================================
  */
-function insertarVenta(
-    venta,
-    callback
-    
-) {
 
-    const { total } = venta;
+async function insertarVenta(tx, venta) {
 
     const sql = `
         INSERT INTO ventas
@@ -319,28 +228,13 @@ function insertarVenta(
         )
     `;
 
-    db.run(
+    const resultado = await ejecutar(
+        tx,
         sql,
-        ["", total],
-
-        function (err) {
-
-            if (err) {
-
-                console.error(
-                    "Error insertando venta:",
-                    err
-                );
-
-                return callback(err);
-            }
-
-            callback(
-                null,
-                this.lastID
-            );
-        }
+        ["", venta.total]
     );
+
+    return resultado.lastID;
 }
 
 /**
@@ -348,11 +242,8 @@ function insertarVenta(
  * INSERTAR DETALLE
  * =====================================
  */
-function insertarDetalle(
-    detalle,
-    ventaId,
-    callback
-) {
+
+async function insertarDetalle(tx, detalle, ventaId) {
 
     const sql = `
         INSERT INTO ventas_detalle
@@ -369,48 +260,31 @@ function insertarDetalle(
         )
     `;
 
-    const stmt = db.prepare(sql);
-
-    detalle.forEach(item => {
+    for (const item of detalle) {
 
         const subtotal =
-            item.precio *
-            item.cantidad;
+            item.precio * item.cantidad;
 
-        stmt.run(
+        await ejecutar(
+            tx,
+            sql,
             [
                 ventaId,
                 item.producto_id,
                 item.cantidad,
                 item.precio,
                 subtotal
-            ],
-
-            (err) => {
-
-                if (err) {
-
-                    console.error(
-                        "Error insertando detalle:",
-                        err
-                    );
-                }
-            }
+            ]
         );
-    });
+    }
 
-    stmt.finalize(callback);
+    return true;
 }
 
 module.exports = {
-
     validarStock,
-
     descontarStock,
-
     registrarMovimientoStock,
-
     insertarVenta,
-
     insertarDetalle
 };

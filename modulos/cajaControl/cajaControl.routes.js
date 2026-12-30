@@ -2,16 +2,36 @@ const express = require('express');
 
 const router = express.Router();
 
+function consultar(tx, sql, params = []) {
+    return new Promise((resolve, reject) => {
+        tx.get(sql, params, (err, row) => {
+            if (err) return reject(err);
+            resolve(row);
+        });
+    });
+}
+
+function ejecutar(tx, sql, params = []) {
+    return new Promise((resolve, reject) => {
+        tx.run(sql, params, function (err) {
+            if (err) return reject(err);
+            resolve({
+                lastID: this.lastID,
+                changes: this.changes
+            });
+        });
+    });
+}
+
 
 // ===============================
 // 🟢 APERTURA
 // ===============================
-router.post('/apertura', (req, res) => {
+router.post('/apertura', async (req, res) => {
 
     const db = req.app.locals.db;
 
     if (!req.body || typeof req.body.monto === "undefined") {
-
         return res.status(400).json({
             error: "Monto requerido"
         });
@@ -20,83 +40,78 @@ router.post('/apertura', (req, res) => {
     const monto = Number(req.body.monto);
 
     if (isNaN(monto) || monto <= 0) {
-
         return res.status(400).json({
             error: 'Monto inválido'
         });
     }
 
-    db.get(`
-        SELECT
+    try {
 
-          (
-            SELECT COUNT(*)
-            FROM caja
-            WHERE tipo='apertura'
-            AND date(fecha)=date('now', 'localtime')
-          ) as aperturas,
+        const resultado = await db.withTransaction(async tx => {
 
-          (
-            SELECT COUNT(*)
-            FROM caja
-            WHERE tipo='cierre'
-            AND date(fecha)=date('now', 'localtime')
-          ) as cierres
-    `, [], (err, row) => {
+            const row = await consultar(tx, `
+                SELECT
+                    (
+                        SELECT COUNT(*)
+                        FROM caja
+                        WHERE tipo='apertura'
+                        AND date(fecha)=date('now', 'localtime')
+                    ) as aperturas,
+                    (
+                        SELECT COUNT(*)
+                        FROM caja
+                        WHERE tipo='cierre'
+                        AND date(fecha)=date('now', 'localtime')
+                    ) as cierres
+            `);
 
-        if (err) {
-
-            return res.status(500).json({
-                error: err.message
-            });
-        }
-
-        if (row.aperturas > row.cierres) {
-
-            return res.status(400).json({
-                error: 'Caja ya abierta'
-            });
-        }
-
-        db.run(`
-            INSERT INTO caja (
-                tipo,
-                monto,
-                descripcion,
-                fecha
-            )
-            VALUES (
-                'apertura',
-                ?,
-                'Apertura de caja',
-                datetime('now', 'localtime')
-            )
-        `, [monto], (err) => {
-
-            if (err) {
-
-                return res.status(500).json({
-                    error: err.message
-                });
+            if (row.aperturas > row.cierres) {
+                return { error: 'Caja ya abierta', status: 400 };
             }
 
-            res.json({
-                ok: true
-            });
+            await ejecutar(tx, `
+                INSERT INTO caja (
+                    tipo,
+                    monto,
+                    descripcion,
+                    fecha
+                )
+                VALUES (
+                    'apertura',
+                    ?,
+                    'Apertura de caja',
+                    datetime('now', 'localtime')
+                )
+            `, [monto]);
+
+            return { ok: true };
         });
-    });
+
+        if (resultado.error) {
+            return res.status(resultado.status).json({
+                error: resultado.error
+            });
+        }
+
+        res.json({ ok: true });
+
+    } catch (err) {
+
+        res.status(500).json({
+            error: err.message
+        });
+    }
 });
 
 
 // ===============================
 // 🔴 CIERRE
 // ===============================
-router.post('/cierre', (req, res) => {
+router.post('/cierre', async (req, res) => {
 
     const db = req.app.locals.db;
 
     if (!req.body || typeof req.body.monto === "undefined") {
-
         return res.status(400).json({
             error: "Monto requerido"
         });
@@ -105,84 +120,80 @@ router.post('/cierre', (req, res) => {
     const monto = Number(req.body.monto);
 
     if (isNaN(monto) || monto <= 0) {
-
         return res.status(400).json({
             error: 'Monto inválido'
         });
     }
 
-    db.get(`
-        SELECT tipo
+    try {
 
-        FROM caja
+        const resultado = await db.withTransaction(async tx => {
 
-        WHERE date(fecha)=date('now', 'localtime')
+            const row = await consultar(tx, `
+                SELECT tipo
+                FROM caja
+                WHERE date(fecha)=date('now', 'localtime')
+                ORDER BY id DESC
+                LIMIT 1
+            `);
 
-        ORDER BY id DESC
-
-        LIMIT 1
-    `, [], (err, row) => {
-
-        if (err) {
-
-            return res.status(500).json({
-                error: err.message
-            });
-        }
-
-        if (!row) {
-
-            return res.status(400).json({
-                error: 'No hay caja abierta'
-            });
-        }
-
-        if (row.tipo === 'cierre') {
-
-            return res.status(400).json({
-                error: 'La caja ya está cerrada'
-            });
-        }
-
-        db.run(`
-            INSERT INTO caja (
-                tipo,
-                monto,
-                descripcion,
-                fecha
-            )
-            VALUES (
-                'cierre',
-                ?,
-                'Cierre de caja',
-                datetime('now', 'localtime')
-            )
-        `, [monto], (err) => {
-
-            if (err) {
-
-                return res.status(500).json({
-                    error: err.message
-                });
+            if (!row) {
+                return {
+                    error: 'No hay caja abierta',
+                    status: 400
+                };
             }
 
-            res.json({
-                ok: true
-            });
+            if (row.tipo === 'cierre') {
+                return {
+                    error: 'La caja ya está cerrada',
+                    status: 400
+                };
+            }
+
+            await ejecutar(tx, `
+                INSERT INTO caja (
+                    tipo,
+                    monto,
+                    descripcion,
+                    fecha
+                )
+                VALUES (
+                    'cierre',
+                    ?,
+                    'Cierre de caja',
+                    datetime('now', 'localtime')
+                )
+            `, [monto]);
+
+            return { ok: true };
         });
-    });
+
+        if (resultado.error) {
+            return res.status(resultado.status).json({
+                error: resultado.error
+            });
+        }
+
+        res.json({ ok: true });
+
+    } catch (err) {
+
+        res.status(500).json({
+            error: err.message
+        });
+    }
 });
 
 
 // ===============================
 // 💸 EGRESO
 // ===============================
-router.post('/egreso', (req, res) => {
+router.post('/egreso', async (req, res) => {
 
     const db = req.app.locals.db;
 
     if (!req.body) {
-
         return res.status(400).json({
             error: 'Datos requeridos'
         });
@@ -194,78 +205,76 @@ router.post('/egreso', (req, res) => {
         String(req.body.descripcion || '').trim();
 
     if (isNaN(monto) || monto <= 0) {
-
         return res.status(400).json({
             error: 'Monto inválido'
         });
     }
 
     if (!descripcion) {
-
         return res.status(400).json({
             error: 'Descripción obligatoria'
         });
     }
 
-    db.get(`
-        SELECT
+    try {
 
-          (
-            SELECT COUNT(*)
-            FROM caja
-            WHERE tipo='apertura'
-            AND date(fecha)=date('now', 'localtime')
-          ) as aperturas,
+        const resultado = await db.withTransaction(async tx => {
 
-          (
-            SELECT COUNT(*)
-            FROM caja
-            WHERE tipo='cierre'
-            AND date(fecha)=date('now', 'localtime')
-          ) as cierres
-    `, [], (err, row) => {
+            const row = await consultar(tx, `
+                SELECT
+                    (
+                        SELECT COUNT(*)
+                        FROM caja
+                        WHERE tipo='apertura'
+                        AND date(fecha)=date('now', 'localtime')
+                    ) as aperturas,
+                    (
+                        SELECT COUNT(*)
+                        FROM caja
+                        WHERE tipo='cierre'
+                        AND date(fecha)=date('now', 'localtime')
+                    ) as cierres
+            `);
 
-        if (err) {
-
-            return res.status(500).json({
-                error: err.message
-            });
-        }
-
-        if (row.aperturas <= row.cierres) {
-
-            return res.status(400).json({
-                error: 'La caja está cerrada'
-            });
-        }
-
-        db.run(`
-            INSERT INTO caja (
-                tipo,
-                monto,
-                descripcion,
-                fecha
-            )
-            VALUES (
-                'egreso',
-                ?,
-                ?,
-                datetime('now', 'localtime')
-            )
-        `, [monto, descripcion], (err) => {
-
-            if (err) {
-
-                return res.status(500).json({
-                    error: err.message
-                });
+            if (row.aperturas <= row.cierres) {
+                return {
+                    error: 'La caja está cerrada',
+                    status: 400
+                };
             }
 
-            res.json({
-                ok: true
-            });
+            await ejecutar(tx, `
+                INSERT INTO caja (
+                    tipo,
+                    monto,
+                    descripcion,
+                    fecha
+                )
+                VALUES (
+                    'egreso',
+                    ?,
+                    ?,
+                    datetime('now', 'localtime')
+                )
+            `, [monto, descripcion]);
+
+            return { ok: true };
         });
-    });
+
+        if (resultado.error) {
+            return res.status(resultado.status).json({
+                error: resultado.error
+            });
+        }
+
+        res.json({ ok: true });
+
+    } catch (err) {
+
+        res.status(500).json({
+            error: err.message
+        });
+    }
 });
 
 

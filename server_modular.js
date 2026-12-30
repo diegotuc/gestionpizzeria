@@ -324,8 +324,8 @@ function closeSharedDatabase() {
     return sharedDbClosePromise;
 }
 
-function closeDatabaseConnections() {
 
+function closeDatabaseConnections() {
     if (databaseConnectionsClosePromise) {
         return databaseConnectionsClosePromise;
     }
@@ -346,7 +346,19 @@ function closeDatabaseConnections() {
             errors.push(error);
         }
 
-        // Después cerrar la conexión compartida.
+        // Después cerrar el coordinador transaccional.
+        try {
+            await db.closeTransactions();
+
+        } catch (error) {
+            console.error(
+                'Error cerrando el coordinador transaccional:',
+                error.message
+            );
+            errors.push(error);
+        }
+
+        // Finalmente cerrar la conexión compartida.
         try {
             await closeSharedDatabase();
 
@@ -367,6 +379,7 @@ function closeDatabaseConnections() {
 
     return databaseConnectionsClosePromise;
 }
+
 
 // =====================================================
 // APAGADO CONTROLADO DEL SERVIDOR
@@ -427,11 +440,20 @@ function shutdown(signal) {
 // ARRANQUE CONTROLADO
 // =====================================================
 
+
 async function startServer() {
 
     try {
 
+        // Inicializar la base compartida y sus migraciones.
         await initializeDatabase();
+
+        // Esperar disponibilidad del coordinador transaccional.
+        await db.transactionsReady();
+
+        console.log(
+            '✓ Coordinador transaccional disponible'
+        );
 
         // Esperar disponibilidad real de Inventario.
         await inventarioRoutes.ready();
@@ -440,6 +462,8 @@ async function startServer() {
             '✓ Conexión transaccional de Inventario disponible'
         );
 
+        // Iniciar HTTP únicamente cuando toda la infraestructura
+        // necesaria esté disponible.
         server = app.listen(PORT);
 
         await new Promise((resolve, reject) => {
